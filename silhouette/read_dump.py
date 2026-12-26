@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # this script reads inkscape dumpfiles and shows the plotter path
 
+import json
+import subprocess
 import sys
 import warnings
 try:
@@ -22,6 +24,24 @@ def hsv_to_rgb(h, s, v):
     if i == 3: return (p, q, v)
     if i == 4: return (t, p, v)
     if i == 5: return (v, p, q)
+
+def show_plotcuts_in_process(cuts, buttons=False, extraText=None):
+    """
+        Like show_plotcuts(), but in a process of its own: its window closes
+        reliably, also while this process goes on to cut for a long time.
+
+        Returns the value of show_plotcuts(), or 4 if the preview crashed.
+    """
+    script = Path(__file__).with_name("preview_process.py")
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        input=json.dumps(dict(cuts=cuts, buttons=buttons, extraText=extraText)),
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    # see preview_process.EXIT_BASE
+    value = result.returncode - 10
+    if value not in (0, 1):
+        sys.stderr.write(result.stderr)
+    return value if value in (0, 1, 2, 3) else 4
 
 def show_plotcuts(cuts, buttons=False, extraText=None):
     """

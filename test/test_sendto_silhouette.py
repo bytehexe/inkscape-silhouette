@@ -214,7 +214,7 @@ class PreviewTest(SendtoSilhouetteTest):
     source_file = "plus_with_duplicate.svg"
 
     @mock.patch("sendto_silhouette.SilhouetteCameo")
-    @mock.patch("silhouette.read_dump.show_plotcuts", return_value=2)
+    @mock.patch("silhouette.read_dump.show_plotcuts_in_process", return_value=2)
     def test_missing_matplotlib_says_nothing_was_sent(self, show_plotcuts, cameo):
         logfile = os.path.join(self.tempdir, "preview.log")
         with Capture("stderr") as stderr:
