@@ -101,6 +101,7 @@
     </page>
 
     <page name='advanced' gui-text='Advanced'>
+      <param name="background" type="bool" gui-text="Cut in the background, with a progress window (Linux)">true</param>
       <param name="wait_done" type="bool" gui-text="Wait til done, after all data is sent">false</param>
       <label indent="2">Keep dialog open until device becomes idle again.</label>
       <param name="sharpencorners" type="bool" gui-text="Sharpen Corners">false</param> <label indent="2">Lift head at sharp corners</label>

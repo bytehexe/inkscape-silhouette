@@ -660,3 +660,33 @@ msgid ""
 "The cutter model is detected from its firmware. If it is not recognised, set "
 "it with 'Override cutter model' on the Log and Dump tab."
 msgstr "El modelo de la cortadora se detecta a partir de su firmware. Si no se reconoce, configúralo mediante la opción \"Forzar modelo de cortadora\" en la pestaña \"LOG y Dump\"."
+
+# Machine-generated translation; needs review.
+#: sendto_silhouette.inx
+msgid "Cut in the background, with a progress window (Linux)"
+msgstr "Cortar en segundo plano, con ventana de progreso (Linux)"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Sending to the cutter..."
+msgstr "Enviando a la cortadora..."
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Cancel"
+msgstr "Cancelar"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Stopping..."
+msgstr "Deteniendo..."
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Close"
+msgstr "Cerrar"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "The job reported a problem:"
+msgstr "El trabajo informó de un problema:"

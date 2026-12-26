@@ -660,3 +660,33 @@ msgstr "Über Bluetooth statt USB verbinden (z. B. 00:1B:41:33:44:55); den Scan 
 #: sendto_silhouette.inx:172
 msgid "The cutter model is detected from its firmware. If it is not recognised, set it with 'Override cutter model' on the Log and Dump tab."
 msgstr "Das Cutter-Modell wird aus seiner Firmware erkannt. Wird es nicht erkannt, stelle es mit 'Cutter-Model überschreiben' im Reiter 'Logging und Speicherauszug' ein."
+
+# Machine-generated translation; needs review.
+#: sendto_silhouette.inx
+msgid "Cut in the background, with a progress window (Linux)"
+msgstr "Im Hintergrund schneiden, mit Fortschrittsfenster (Linux)"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Sending to the cutter..."
+msgstr "Wird an den Schneideplotter gesendet..."
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Cancel"
+msgstr "Abbrechen"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Stopping..."
+msgstr "Wird angehalten..."
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "Close"
+msgstr "Schließen"
+
+# Machine-generated translation; needs review.
+#: silhouette/job_window.py
+msgid "The job reported a problem:"
+msgstr "Der Auftrag hat ein Problem gemeldet:"

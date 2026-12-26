@@ -70,6 +70,9 @@ class ParamsNotebook(wx.Notebook):
                 item = {'#text': item.strip()}
             # path[3] is the fourth-level tag itself:
             (tagname, tagattrs) = path[3]
+            # Multiple Actions waits for each job and shows its own progress
+            if (tagattrs or {}).get('name') == 'background':
+                return True
             # rebuild the dict as it would have been without an item handler:
             for attr in tagattrs or []:
                 item['@'+attr] = path[3][1][attr]

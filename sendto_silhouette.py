@@ -8,7 +8,7 @@
 __version__ = "1.30.0"  # x-release-please-version (release-please also updates sendto_silhouette.inx)
 __author__ = "Juergen Weigert <juergen@fabmail.org> and contributors"
 
-import sys, os, time, math, operator, re, subprocess
+import sys, os, signal, time, math, operator, re, subprocess
 
 # we sys.path.append() the directory where this script lives.
 sys.path.append(os.path.dirname(os.path.abspath(sys.argv[0])))
@@ -55,7 +55,8 @@ from gettext import gettext
 from optparse import SUPPRESS_HELP
 from tempfile import NamedTemporaryFile, gettempdir
 
-from silhouette.Graphtec import SilhouetteCameo, CAMEO_MATS
+from silhouette.Graphtec import SilhouetteCameo, CutCancelled, CAMEO_MATS
+from silhouette import job
 from silhouette.Strategy import MatFree
 from silhouette.convert2dashes import convert2dash
 import silhouette.StrategyMinTraveling
@@ -147,6 +148,9 @@ class SendtoSilhouette(EffectExtension):
         self.docTransform = Transform()
         self.cmdfile = None
         self.caffeinate_process = None
+        self.argv = []
+        self.cancel_requested = False
+        self.job_lock = None
         self.document_pages = None
         self.active_page_indices = []
         self.media_width_mm = None
@@ -308,6 +312,13 @@ class SendtoSilhouette(EffectExtension):
                 choices=("autoblade", "cut", "pen", "default"), dest = "tool", default = None, help="Optimize for pen or knife")
         pars.add_argument("-T", "--toolholder",
                 choices=("1", "2"), dest = "toolholder", default = None, help="[1..2]")
+        pars.add_argument("--background",
+                dest = "background", type = Boolean, default = False,
+                help="Return at once and cut with a progress window (Linux)")
+        # Set by the progress window on the job it watches
+        pars.add_argument("--report_progress",
+                dest = "report_progress", type = Boolean, default = False,
+                help=SUPPRESS_HELP)
         pars.add_argument("--preview",
                 dest = "preview", type = Boolean, default = True,
                 help="show cut pattern graphically before sending")
@@ -387,6 +398,31 @@ class SendtoSilhouette(EffectExtension):
         # of the real activity happens.
 
 
+    def parse_arguments(self, args):
+        self.argv = list(args)
+        super().parse_arguments(args)
+
+    def notify_window(self, *state):
+        """Tell the progress window about the job, see silhouette/job.py."""
+        if self.options.report_progress:
+            print(job.MARK + " ".join(map(str, state)),
+                  file=sys.stderr, flush=True)
+
+    def request_cancel(self, *args):
+        self.cancel_requested = True
+
+    def launch_in_background(self):
+        """Hand the job to a progress window. False: run it right here."""
+        input_file = self.options.input_file
+        if not (self.options.background
+                and sys_platform.startswith("linux")
+                and not self.options.bluetooth_scan
+                and isinstance(input_file, str)
+                and job.window_available()):
+            return False
+        job.launch(os.path.abspath(__file__), self.argv, input_file)
+        return True
+
     def report(self, message, level):
         """
         Display `message` to the appropriate output stream(s).
@@ -410,6 +446,8 @@ class SendtoSilhouette(EffectExtension):
             if level == 'log':
                 return
         print(message, file=sys.stderr)
+        if level == 'error':
+            self.notify_window("error")
         if level != 'error':
             # oops accidentally used an invalid level
             print(f"  ... WARNING: message issued at invalid level {level}",
@@ -1058,13 +1096,25 @@ class SendtoSilhouette(EffectExtension):
     def effect(self):
         try:
             return self._effect()
+        except CutCancelled:
+            self.report("Cancelled.", 'log')
+            self.notify_window("cancelled")
         finally:
+            if self.job_lock:
+                self.job_lock.__exit__(None, None, None)
+                self.job_lock = None
             self.stop_macos_sleep_inhibitor()
 
     def _effect(self):
+        if self.launch_in_background():
+            return
+        if self.options.report_progress:
+            signal.signal(signal.SIGTERM, self.request_cancel)
+
         log_path = self.options.logfile or self.default_logfile_path
-        mode = "a" if self.options.append_logs else "w"
-        self.log = open(log_path, mode)
+        # A running job is still writing its log, do not truncate it
+        keep = self.options.append_logs or job.cutter_busy()
+        self.log = open(log_path, "a" if keep else "w")
         if self.tty:
             self.log = teeFile(self.tty, self.log)
 
@@ -1220,6 +1270,16 @@ class SendtoSilhouette(EffectExtension):
         else:
             bluetooth_addr = None
 
+        lock = job.cutter_lock()
+        try:
+            lock.__enter__()
+        except job.JobRunning:
+            self.report("Another cutting job is already running. Nothing has "
+                        "been sent to the cutter.", 'error')
+            return
+        self.job_lock = lock
+        self.notify_window("sending")
+
         self.start_macos_sleep_inhibitor()
         try:
             dev = SilhouetteCameo(log=self.log, progress_cb=self.writeProgress,
@@ -1241,6 +1301,10 @@ class SendtoSilhouette(EffectExtension):
             self.report(e, 'error')
             return
         self.report("device version: '%s'" % dev.get_version(), 'log')
+        if self.options.report_progress:
+            dev.cancel_requested = lambda: self.cancel_requested
+            dev.chunk_progress = lambda done, total: self.notify_window(
+                "progress", done, total)
 
         dev.setup(media=int(self.options.media, 10),
                 pen=self.pen,
@@ -1327,7 +1391,8 @@ class SendtoSilhouette(EffectExtension):
             dots = "."
             while ((self.options.wait_done or
                     self.caffeinate_process is not None) and
-                    state == "moving"):
+                    state == "moving" and
+                    not self.cancel_requested):
                 time.sleep(wait_sec)
                 self.device_buffer_perc -= wait_sec * percent_per_sec
                 if self.device_buffer_perc < 0.0:
@@ -1338,6 +1403,7 @@ class SendtoSilhouette(EffectExtension):
             self.device_buffer_perc = 0.0
             self.writeProgress(1, 1, dots)
         self.report("\nstatus=%s" % (state), 'log')
+        self.notify_window("done")
 
 
 if __name__ == "__main__":

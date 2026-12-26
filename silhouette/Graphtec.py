@@ -441,6 +441,10 @@ class SilhouetteCameoTool:
       "FF%d,0,%d" % (start, self.toolholder),
       "FF%d,%d,%d" % (start, end, self.toolholder)]
 
+class CutCancelled(Exception):
+  """The job was cancelled while sending to the cutter."""
+
+
 class SilhouetteCameo:
   def __init__(self, log=sys.stderr, cmdfile=None, inc_queries=False,
                dry_run=False, progress_cb=None, force_hardware=None,
@@ -857,6 +861,14 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     if o != len(data):
       raise ValueError('write all %d bytes failed: o=%d' % (len(data), o))
 
+  # Optional hooks for a caller that shows the job to the user
+  cancel_requested = None    # () -> bool, asked before each piece of data
+  chunk_progress = None      # (bytes_sent, bytes_total) -> None
+
+  def check_cancelled(self):
+    if self.cancel_requested and self.cancel_requested():
+      raise CutCancelled()
+
   def safe_write(self, data):
     """
         Wrapper for write with special emphasis not overloading the cutter
@@ -870,6 +882,7 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     safemaxchunksz = 1024
     so = 0
     while so < len(data):
+      self.check_cancelled()
       safechunksz = min(safemaxchunksz, len(data)-so)
       candidate = data[so:so+safechunksz]
       # strip string candidate of unfinished command at its end
@@ -877,6 +890,8 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       self.write(data = safechunk, is_query = False)
       self.wait_for_ready(timeout=120, poll_interval=0.05)
       so += len(safechunk)
+      if self.chunk_progress:
+        self.chunk_progress(so, len(data))
 
   def send_command(self, cmd, is_query = False, timeout=10000):
     """ Sends a command or a list of commands """
@@ -1506,7 +1521,28 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     return plotcmds
 
 
-  def plot(self, mediawidth=210.0, mediaheight=297.0, margintop=None,
+  def start_position_commands(self):
+    """Commands that move back to where the job started."""
+    if self.product_id() not in PRODUCT_LINE_CAMEO3_ON:
+      return "H"
+    return [
+      "L0",
+      self.upper_left_mm_cmd(0, 0),
+      self.move_mm_cmd(0, 0),
+      "J0",
+      "FN0",
+      "TB50,0"]
+
+  def plot(self, *args, **kwargs):
+    """See _plot(). A cancelled job leaves the cutter at its start position."""
+    try:
+      self.check_cancelled()
+      return self._plot(*args, **kwargs)
+    except CutCancelled:
+      self.send_command(self.start_position_commands())
+      raise
+
+  def _plot(self, mediawidth=210.0, mediaheight=297.0, margintop=None,
            marginleft=None, pathlist=None, offset=None, bboxonly=False,
            end_paper_offset=0, endposition='below', regmark=False, regsearch=False,
            regwidth=180, reglength=230, regoriginx=15.0, regoriginy=20.0, quadregmarks=False, skip_init=False, skip_reset=False):
@@ -1583,6 +1619,7 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       height = reglength
       width = regwidth
 
+    self.check_cancelled()
     if regmark and not skip_init:
       self.send_command("TB50,0") #only with registration (it was TB50,1), landscape mode
       self.send_command("TB99")
@@ -1670,16 +1707,7 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     if not 'urx' in bbox: bbox['urx'] = 0
     if not 'ury' in bbox: bbox['ury'] = 0
     if endposition == 'start':
-      if self.product_id() in PRODUCT_LINE_CAMEO3_ON:
-        new_home = [
-          "L0",
-          self.upper_left_mm_cmd(0, 0),
-          self.move_mm_cmd(0, 0),
-          "J0",
-          "FN0",
-          "TB50,0"]
-      else:
-        new_home = "H"
+      new_home = self.start_position_commands()
     else: #includes 'below'
       new_home = [
         self.move_mm_cmd(bbox['lly'] + end_paper_offset, 0),

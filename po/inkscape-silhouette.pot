@@ -542,3 +542,27 @@ msgstr ""
 #: sendto_silhouette.inx:172
 msgid "The cutter model is detected from its firmware. If it is not recognised, set it with 'Override cutter model' on the Log and Dump tab."
 msgstr ""
+
+#: sendto_silhouette.inx
+msgid "Cut in the background, with a progress window (Linux)"
+msgstr ""
+
+#: silhouette/job_window.py
+msgid "Sending to the cutter..."
+msgstr ""
+
+#: silhouette/job_window.py
+msgid "Cancel"
+msgstr ""
+
+#: silhouette/job_window.py
+msgid "Stopping..."
+msgstr ""
+
+#: silhouette/job_window.py
+msgid "Close"
+msgstr ""
+
+#: silhouette/job_window.py
+msgid "The job reported a problem:"
+msgstr ""
