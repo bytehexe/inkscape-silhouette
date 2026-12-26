@@ -5,6 +5,7 @@ Usage: job_window.py WORKER_COMMAND... SVG_COPY
 The SVG copy is removed when the worker has finished.
 """
 
+import contextlib
 import gettext
 import os
 import queue
@@ -16,7 +17,8 @@ import wx
 
 import job
 
-_ = gettext.translation("inkscape-silhouette", fallback=True).gettext
+_ = gettext.translation("inkscape-silhouette", job.locale_directory(),
+                        fallback=True).gettext
 
 
 class JobWindow(wx.Frame):
@@ -99,10 +101,12 @@ class JobWindow(wx.Frame):
 def main(command):
     app = wx.App()
     try:
-        JobWindow(command)
-        app.MainLoop()
+        if job.wait_for_go(sys.stdin, sys.stdout):
+            JobWindow(command)
+            app.MainLoop()
     finally:
-        os.remove(command[-1])
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(command[-1])
 
 
 if __name__ == "__main__":

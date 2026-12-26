@@ -92,7 +92,7 @@ generate_pot: # Updates Portable Object Template
 	mkdir -p po/its
 	curl -s -o po/its/inx.its https://gitlab.com/inkscape/inkscape/-/raw/master/po/its/inx.its
 	xgettext --its po/its/inx.its --no-wrap -o po/inkscape-silhouette.pot *.inx
-	xgettext --no-wrap -j -o po/inkscape-silhouette.pot *silhouette*.py
+	xgettext --no-wrap -j -o po/inkscape-silhouette.pot *silhouette*.py silhouette/job_window.py
 
 .PHONY: update_po
 update_po: # Updates localised translation/internationalisation with any new UI language entries from the main Portable Object Template file ./po/inkscape-silhouette.pot

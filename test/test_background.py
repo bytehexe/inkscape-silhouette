@@ -2,7 +2,9 @@
 # coding=utf-8
 """Cutting in the background: cancel, launching, and the progress window."""
 
+import contextlib
 import gc
+import io
 import os
 import subprocess
 import sys
@@ -20,6 +22,14 @@ from silhouette.Graphtec import SilhouetteCameo, CutCancelled
 SQUARE = [[(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)]]
 MARK = job.MARK
 
+
+def setUpModule():
+    """Keep the lock files away from those of real jobs."""
+    runtime = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(runtime.cleanup)
+    environment = mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime.name)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
 
 def dry_cutter(**kwargs):
     """A cutter that only writes its command transcript."""
@@ -68,12 +78,15 @@ class CancelTest(unittest.TestCase):
 class LaunchTest(TestCase):
     effect_class = SendtoSilhouette
 
-    def launch(self, *args, platform="linux", available=True):
+    def launch(self, *args, platform="linux", available=True,
+               ready=True):
         effect = SendtoSilhouette()
         svg = self.data_file("plus_with_duplicate.svg")
         with mock.patch.object(sendto_silhouette, "sys_platform", platform), \
                 mock.patch.object(job, "window_available",
                                   return_value=available), \
+                mock.patch.object(job, "window_ready",
+                                  return_value=ready), \
                 mock.patch.object(job.subprocess, "Popen") as popen, \
                 mock.patch("sendto_silhouette.SilhouetteCameo",
                            side_effect=OSError("no cutter here")) as cameo:
@@ -88,8 +101,6 @@ class LaunchTest(TestCase):
         cameo.assert_not_called()
         command = popen.call_args.args[0]
         self.assertTrue(popen.call_args.kwargs["start_new_session"])
-        for stream in ("stdin", "stdout", "stderr"):
-            self.assertEqual(popen.call_args.kwargs[stream], subprocess.DEVNULL)
         self.assertIn("--background=false", command)
         self.assertIn("--report_progress=true", command)
         # Inkscape removes its file when we return, so the job needs a copy
@@ -97,6 +108,14 @@ class LaunchTest(TestCase):
         with open(command[-1], "rb") as copy, open(svg, "rb") as original:
             self.assertEqual(copy.read(), original.read())
         os.remove(command[-1])
+
+    def test_cuts_in_the_foreground_if_the_window_does_not_start(self):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            popen, cameo, _ = self.launch("--background=true", ready=False)
+        cameo.assert_called_once()
+        popen.return_value.kill.assert_called_once()
+        self.assertFalse(os.path.exists(popen.call_args.args[0][-1]))
+        self.assertIn("progress window", errors.getvalue())
 
     def test_stays_in_the_foreground_by_default(self):
         popen, cameo, _ = self.launch()
@@ -182,6 +201,7 @@ class WorkerTest(TestCase):
     def test_refuses_to_run_beside_another_job(self):
         with job.cutter_lock():
             result = self.run_worker()
+        self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(MARK + "error", result.stderr)
         self.assertIn("already", result.stderr)
         self.assertNotIn(MARK + "sending", result.stderr)
@@ -195,7 +215,7 @@ class QuietLaunchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             stay = os.path.join(directory, "stay_running")
             with open(stay, "w") as script:
-                script.write("#!/bin/sh\nsleep 2\n")
+                script.write("#!/bin/sh\necho ready\nsleep 2\n")
             os.chmod(stay, 0o755)
             svg = os.path.join(directory, "in.svg")
             open(svg, "w").close()
@@ -208,6 +228,25 @@ class QuietLaunchTest(unittest.TestCase):
         self.assertEqual([str(w.message) for w in caught], [])
 
 
+    def test_a_window_that_does_not_start_leaves_nothing_behind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            die = os.path.join(directory, "die")
+            with open(die, "w") as script:
+                script.write("#!/bin/sh\necho no display >&2\nexit 1\n")
+            os.chmod(die, 0o755)
+            svg = os.path.join(directory, "in.svg")
+            open(svg, "w").close()
+            with mock.patch.object(job.sys, "executable", die), \
+                    mock.patch.object(job.tempfile, "tempdir", directory), \
+                    warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                problem = job.launch("script.py", [svg], svg)
+                gc.collect()
+            self.assertEqual(sorted(os.listdir(directory)), ["die", "in.svg"])
+        self.assertEqual(problem, "no display")
+        self.assertEqual([str(w.message) for w in caught], [])
+
+
 @unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
 class SecondJobLogTest(TestCase):
     effect_class = SendtoSilhouette
@@ -216,7 +255,7 @@ class SecondJobLogTest(TestCase):
         logfile = os.path.join(self.tempdir, "shared.log")
         with open(logfile, "w") as log:
             log.write("first job was here\n")
-        with job.cutter_lock():
+        with job.running_job():
             subprocess.run(
                 [sys.executable, sendto_silhouette.__file__,
                  "--preview=false", "--dry_run=true", f"--logfile={logfile}",
@@ -225,3 +264,164 @@ class SecondJobLogTest(TestCase):
                 capture_output=True, timeout=60)
         with open(logfile) as log:
             self.assertIn("first job was here", log.read())
+
+
+def busy_cutter(statuses):
+    """A cutter that records writes and reports the given states."""
+    dev, _ = dry_cutter()
+    dev.dry_run = False
+    dev.written = []
+    dev.write = lambda data, **kwargs: dev.written.append(data)
+    dev.status = lambda: statuses(dev)
+    return dev
+
+
+class LateCancelTest(unittest.TestCase):
+
+    def test_stops_waiting_for_a_stalled_cutter(self):
+        dev = busy_cutter(lambda dev: "moving")
+        dev.cancel_requested = lambda: bool(dev.written)
+        with mock.patch("silhouette.Graphtec.time.sleep") as sleep:
+            with self.assertRaises(CutCancelled):
+                dev.safe_send_command(["D%d,%d" % (i, i) for i in range(1000)])
+        sleep.assert_not_called()
+
+    def test_cancel_during_the_last_piece_is_too_late(self):
+        dev = busy_cutter(lambda dev: "moving")
+        dev.cancel_requested = lambda: bool(dev.written)
+        with self.assertRaises(CutCancelled) as cancelled:
+            dev.safe_send_command(["D1,1"])
+        self.assertTrue(cancelled.exception.too_late)
+
+    def test_cancel_before_the_last_piece_is_in_time(self):
+        dev = busy_cutter(lambda dev: "moving")
+        dev.cancel_requested = lambda: bool(dev.written)
+        with self.assertRaises(CutCancelled) as cancelled:
+            dev.safe_send_command(["D%d,%d" % (i, i) for i in range(1000)])
+        self.assertFalse(cancelled.exception.too_late)
+
+    def test_cancel_after_the_data_returns_to_start_instead_of_below(self):
+        dev, transcript = dry_cutter()
+        dev.cancel_requested = lambda: any(
+            c.startswith(b"D") for c in commands(transcript))
+        with self.assertRaises(CutCancelled) as cancelled:
+            dev.plot(pathlist=SQUARE, endposition="below")
+        self.assertTrue(cancelled.exception.too_late)
+        self.assertNotIn(b"SO0", commands(transcript))
+        self.assertIn(b"M0,0", commands(transcript))
+
+
+class CancelMessageTest(TestCase):
+    effect_class = SendtoSilhouette
+
+    def run_cancelled(self, too_late):
+        effect = SendtoSilhouette()
+        effect.options = mock.Mock(report_progress=True)
+        effect.log = effect.tty = None
+        with mock.patch.object(effect, "_effect",
+                               side_effect=CutCancelled(too_late)), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            effect.effect()
+        state = job.JobState()
+        for line in errors.getvalue().splitlines(True):
+            state.feed(line)
+        return state
+
+    def test_says_so_when_cancel_came_too_late(self):
+        state = self.run_cancelled(True)
+        self.assertIn("too late", state.text())
+        self.assertFalse(state.close_by_itself(0))
+
+    def test_closes_after_a_cancel_in_time(self):
+        self.assertTrue(self.run_cancelled(False).close_by_itself(0))
+
+
+@unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
+class HandshakeTest(unittest.TestCase):
+
+    def start(self, code):
+        process = subprocess.Popen([sys.executable, "-c", code],
+                                   stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stdin.close)
+        return process
+
+    def test_accepts_a_window_that_reports_ready(self):
+        process = self.start("print('ready', flush=True); input()")
+        self.assertTrue(job.window_ready(process, 10))
+
+    def test_rejects_a_window_that_dies(self):
+        self.assertFalse(job.window_ready(self.start("raise SystemExit(1)"), 10))
+
+    def test_rejects_a_window_that_stays_silent(self):
+        process = self.start("import time; time.sleep(30)")
+        self.assertFalse(job.window_ready(process, 0.2))
+
+    def test_window_starts_only_when_told_to(self):
+        for answer, expected in (("go\n", True), ("", False)):
+            output = io.StringIO()
+            self.assertIs(
+                job.wait_for_go(io.StringIO(answer), output), expected)
+            self.assertEqual(output.getvalue(), "ready\n")
+
+
+@unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
+class LockTest(unittest.TestCase):
+
+    def test_lock_lives_in_the_private_runtime_directory(self):
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):
+            with job.cutter_lock():
+                self.assertTrue(os.listdir(runtime))
+
+    def test_cuts_without_a_lock_if_the_file_cannot_be_opened(self):
+        with mock.patch.dict(os.environ, XDG_RUNTIME_DIR="/nonexistent/x"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with job.cutter_lock():
+                pass
+
+    def test_first_job_is_alone_and_the_second_is_not(self):
+        with job.running_job() as first_is_not_alone:
+            with job.running_job() as second_is_not_alone:
+                pass
+        self.assertFalse(first_is_not_alone)
+        self.assertTrue(second_is_not_alone)
+
+
+class SmallThingsTest(TestCase):
+    effect_class = SendtoSilhouette
+
+    def test_a_dead_window_does_not_stop_the_job(self):
+        broken = mock.Mock()
+        broken.write.side_effect = BrokenPipeError
+        stream = job.TolerantStream(broken)
+        print("progress", file=stream, flush=True)
+
+    def test_aborted_preview_counts_as_cancelled(self):
+        effect = SendtoSilhouette()
+        with mock.patch("silhouette.read_dump.show_plotcuts_in_process",
+                        return_value=1), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            logfile = os.path.join(self.tempdir, "preview.log")
+            effect.run(["--preview=true", "--report_progress=true",
+                        f"--logfile={logfile}",
+                        self.data_file("plus_with_duplicate.svg")])
+        effect.log.close()
+        self.assertIn(MARK + "cancelled", errors.getvalue())
+
+    def test_finds_translations_installed_next_to_the_extension(self):
+        with tempfile.TemporaryDirectory() as extensions:
+            os.mkdir(os.path.join(extensions, "locale"))
+            module = os.path.join(extensions, "silhouette", "job.py")
+            with mock.patch.object(job, "__file__", module):
+                self.assertEqual(job.locale_directory(),
+                                 os.path.join(extensions, "locale"))
+
+    def test_uses_system_translations_otherwise(self):
+        with tempfile.TemporaryDirectory() as extensions:
+            module = os.path.join(extensions, "silhouette", "job.py")
+            with mock.patch.object(job, "__file__", module):
+                self.assertIsNone(job.locale_directory())

@@ -444,6 +444,11 @@ class SilhouetteCameoTool:
 class CutCancelled(Exception):
   """The job was cancelled while sending to the cutter."""
 
+  def __init__(self, too_late=False):
+    Exception.__init__(self)
+    # The cutter already had all of the data, so it may cut it anyway.
+    self.too_late = too_late
+
 
 class SilhouetteCameo:
   def __init__(self, log=sys.stderr, cmdfile=None, inc_queries=False,
@@ -865,9 +870,9 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
   cancel_requested = None    # () -> bool, asked before each piece of data
   chunk_progress = None      # (bytes_sent, bytes_total) -> None
 
-  def check_cancelled(self):
+  def check_cancelled(self, too_late=False):
     if self.cancel_requested and self.cancel_requested():
-      raise CutCancelled()
+      raise CutCancelled(too_late)
 
   def safe_write(self, data):
     """
@@ -888,7 +893,11 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       # strip string candidate of unfinished command at its end
       safechunk = candidate[0:(candidate.rfind(CMD_ETX) + 1)]
       self.write(data = safechunk, is_query = False)
-      self.wait_for_ready(timeout=120, poll_interval=0.05)
+      try:
+        self.wait_for_ready(timeout=120, poll_interval=0.05)
+      except CutCancelled as cancelled:
+        cancelled.too_late = so + len(safechunk) >= len(data)
+        raise
       so += len(safechunk)
       if self.chunk_progress:
         self.chunk_progress(so, len(data))
@@ -990,6 +999,7 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     npolls = int(timeout/poll_interval)
     for i in range(1, npolls):
       if (state == 'ready'): break
+      self.check_cancelled()
       if (state == 'None'):
         raise NotImplementedError("Waiting for ready but no device exists.")
       if verbose: print(" %d/%d: status=%s\r" % (i, npolls, state), end='', file=sys.stderr)
@@ -1539,7 +1549,10 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       self.check_cancelled()
       return self._plot(*args, **kwargs)
     except CutCancelled:
-      self.send_command(self.start_position_commands())
+      try:
+        self.send_command(self.start_position_commands())
+      except Exception as e:  # a stalled cutter may not take any more data
+        print("Could not return to the start position: %s" % e, file=sys.stderr)
       raise
 
   def _plot(self, mediawidth=210.0, mediaheight=297.0, margintop=None,
@@ -1699,6 +1712,8 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
 
     # potentially long command string needs extra care
     self.safe_send_command(cmd_list)
+    if cmd_list:
+      self.check_cancelled(too_late=True)
 
     # Silhouette Cameo2 does not start new job if not properly parked on left side
     # Attention: This needs the media to not extend beyond the left stop

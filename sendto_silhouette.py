@@ -151,6 +151,7 @@ class SendtoSilhouette(EffectExtension):
         self.argv = []
         self.cancel_requested = False
         self.job_lock = None
+        self.job_presence = None
         self.document_pages = None
         self.active_page_indices = []
         self.media_width_mm = None
@@ -420,8 +421,16 @@ class SendtoSilhouette(EffectExtension):
                 and isinstance(input_file, str)
                 and job.window_available()):
             return False
-        job.launch(os.path.abspath(__file__), self.argv, input_file)
-        return True
+        problem = job.launch(os.path.abspath(__file__), self.argv, input_file)
+        if problem is None:
+            return True
+        self.report("The progress window could not be started, so Inkscape "
+                    "waits until the job is done. %s" % problem, 'error')
+        return False
+
+    def report_late_cancel(self):
+        self.report("Cancel came too late to stop the cutter: the whole job "
+                    "had already been sent to it.", 'error')
 
     def report(self, message, level):
         """
@@ -1096,13 +1105,18 @@ class SendtoSilhouette(EffectExtension):
     def effect(self):
         try:
             return self._effect()
-        except CutCancelled:
+        except CutCancelled as cancelled:
+            if cancelled.too_late:
+                self.report_late_cancel()
             self.report("Cancelled.", 'log')
             self.notify_window("cancelled")
         finally:
             if self.job_lock:
                 self.job_lock.__exit__(None, None, None)
                 self.job_lock = None
+            if self.job_presence:
+                self.job_presence.__exit__(None, None, None)
+                self.job_presence = None
             self.stop_macos_sleep_inhibitor()
 
     def _effect(self):
@@ -1110,17 +1124,25 @@ class SendtoSilhouette(EffectExtension):
             return
         if self.options.report_progress:
             signal.signal(signal.SIGTERM, self.request_cancel)
+            # should the window die, the job still has to finish
+            sys.stderr = job.TolerantStream(sys.stderr)
 
         log_path = self.options.logfile or self.default_logfile_path
-        # A running job is still writing its log, do not truncate it
-        keep = self.options.append_logs or job.cutter_busy()
-        self.log = open(log_path, "a" if keep else "w")
+        presence = job.running_job()
+        # A running job is still writing its files, do not truncate them
+        keep = presence.__enter__() or self.options.append_logs
+        self.job_presence = presence
+        if not keep:
+            open(log_path, "w").close()
+        # always append, so that a later job's lines are not overwritten
+        self.log = open(log_path, "a")
         if self.tty:
             self.log = teeFile(self.tty, self.log)
 
         if self.options.cmdfile:
-            mode = "ab" if self.options.append_logs else "wb"
-            self.cmdfile = open(self.options.cmdfile, mode)
+            if not keep:
+                open(self.options.cmdfile, "wb").close()
+            self.cmdfile = open(self.options.cmdfile, "ab")
 
         self.logEnvironment()
 
@@ -1241,6 +1263,7 @@ class SendtoSilhouette(EffectExtension):
                 return
             if preview > 0:
                 self.report("Preview aborted.", 'log')
+                self.notify_window("cancelled")
                 return
 
         if self.options.pressure == 0:
@@ -1276,7 +1299,8 @@ class SendtoSilhouette(EffectExtension):
         except job.JobRunning:
             self.report("Another cutting job is already running. Nothing has "
                         "been sent to the cutter.", 'error')
-            return
+            # not a success, Multiple Actions has to notice
+            sys.exit(1)
         self.job_lock = lock
         self.notify_window("sending")
 
@@ -1403,7 +1427,11 @@ class SendtoSilhouette(EffectExtension):
             self.device_buffer_perc = 0.0
             self.writeProgress(1, 1, dots)
         self.report("\nstatus=%s" % (state), 'log')
-        self.notify_window("done")
+        if self.cancel_requested:
+            self.report_late_cancel()
+            self.notify_window("cancelled")
+        else:
+            self.notify_window("done")
 
 
 if __name__ == "__main__":
