@@ -448,6 +448,8 @@ class CutCancelled(Exception):
     Exception.__init__(self)
     # The cutter already had all of the data, so it may cut it anyway.
     self.too_late = too_late
+    # why the cutter could not be sent back to its start position
+    self.return_error = None
 
 
 class SilhouetteCameo:
@@ -1548,11 +1550,11 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     try:
       self.check_cancelled()
       return self._plot(*args, **kwargs)
-    except CutCancelled:
+    except CutCancelled as cancelled:
       try:
         self.send_command(self.start_position_commands())
       except Exception as e:  # a stalled cutter may not take any more data
-        print("Could not return to the start position: %s" % e, file=sys.stderr)
+        cancelled.return_error = e
       raise
 
   def _plot(self, mediawidth=210.0, mediaheight=297.0, margintop=None,

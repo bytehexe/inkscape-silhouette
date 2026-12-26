@@ -64,10 +64,24 @@ def launch(script, argv, input_file):
 
     Returns None once the window has taken over the job, else why it has not.
     """
-    # Inkscape removes its temporary file as soon as the extension returns.
-    handle, copy = tempfile.mkstemp(prefix="silhouette-job-", suffix=".svg")
-    os.close(handle)
-    shutil.copyfile(input_file, copy)
+    copy = None
+    try:
+        # Inkscape removes its temporary file as soon as the extension returns.
+        handle, copy = tempfile.mkstemp(prefix="silhouette-job-",
+                                        suffix=".svg")
+        os.close(handle)
+        shutil.copyfile(input_file, copy)
+        problem = start_window(script, argv, input_file, copy)
+    except OSError as e:
+        problem = str(e)
+    if problem is not None and copy:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(copy)
+    return problem
+
+
+def start_window(script, argv, input_file, copy):
+    """Start the window for the SVG copy, see launch() for the result."""
     worker = [sys.executable, script,
               *[arg for arg in argv if arg != input_file],
               "--background=false", "--report_progress=true", copy]
@@ -93,8 +107,6 @@ def launch(script, argv, input_file):
         process.stdout.close()
         with contextlib.suppress(BrokenPipeError):
             process.stdin.close()
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(copy)
         errors.seek(0)
         lines = errors.read().decode(errors="replace").strip().splitlines()
         return lines[-1] if lines else ""

@@ -1108,6 +1108,9 @@ class SendtoSilhouette(EffectExtension):
         except CutCancelled as cancelled:
             if cancelled.too_late:
                 self.report_late_cancel()
+            if cancelled.return_error:
+                self.report("The cutter could not be sent back to its start "
+                            "position: %s" % cancelled.return_error, 'error')
             self.report("Cancelled.", 'log')
             self.notify_window("cancelled")
         finally:
@@ -1329,6 +1332,8 @@ class SendtoSilhouette(EffectExtension):
             dev.cancel_requested = lambda: self.cancel_requested
             dev.chunk_progress = lambda done, total: self.notify_window(
                 "progress", done, total)
+            # Cancel may have been pressed while connecting
+            dev.check_cancelled()
 
         dev.setup(media=int(self.options.media, 10),
                 pen=self.pen,

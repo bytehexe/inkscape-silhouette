@@ -2,6 +2,8 @@
 # coding=utf-8
 """The preview runs in its own process, so its window is gone when it returns."""
 
+import contextlib
+import io
 import os
 import unittest
 from unittest import mock
@@ -24,6 +26,8 @@ class PreviewProcessTest(unittest.TestCase):
         self.assertEqual(read_dump.show_plotcuts_in_process([], buttons=True), 3)
 
     def test_crashed_preview_is_not_taken_for_a_go_ahead(self):
-        with mock.patch.dict(os.environ, {"MPLBACKEND": "no_such_backend"}):
-            self.assertGreater(
-                read_dump.show_plotcuts_in_process(CUTS, buttons=True), 0)
+        unplottable = [[("a", "b"), ("c", "d")]]
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = read_dump.show_plotcuts_in_process(unplottable)
+        self.assertEqual(result, 4)
+        self.assertIn("Traceback", errors.getvalue())

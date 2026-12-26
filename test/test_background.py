@@ -248,6 +248,22 @@ class QuietLaunchTest(unittest.TestCase):
 
 
 @unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
+class LaunchFailureTest(unittest.TestCase):
+
+    def test_reports_why_and_leaves_no_copy(self):
+        full = OSError("No space left on device")
+        for target in ((job.shutil, "copyfile"), (job.subprocess, "Popen")):
+            with tempfile.TemporaryDirectory() as directory:
+                svg = os.path.join(directory, "in.svg")
+                open(svg, "w").close()
+                with mock.patch.object(*target, side_effect=full), \
+                        mock.patch.object(job.tempfile, "tempdir", directory):
+                    problem = job.launch("script.py", [svg], svg)
+                self.assertEqual(os.listdir(directory), ["in.svg"], target[1])
+                self.assertIn("No space left", problem)
+
+
+@unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
 class SecondJobLogTest(TestCase):
     effect_class = SendtoSilhouette
 
@@ -300,6 +316,15 @@ class LateCancelTest(unittest.TestCase):
             dev.safe_send_command(["D%d,%d" % (i, i) for i in range(1000)])
         self.assertFalse(cancelled.exception.too_late)
 
+    def test_keeps_why_the_return_to_start_failed(self):
+        dev, _ = dry_cutter()
+        dev.cancel_requested = lambda: True
+        failure = OSError("cutter stalled")
+        with mock.patch.object(dev, "send_command", side_effect=failure):
+            with self.assertRaises(CutCancelled) as cancelled:
+                dev.plot(pathlist=SQUARE)
+        self.assertIs(cancelled.exception.return_error, failure)
+
     def test_cancel_after_the_data_returns_to_start_instead_of_below(self):
         dev, transcript = dry_cutter()
         dev.cancel_requested = lambda: any(
@@ -314,12 +339,12 @@ class LateCancelTest(unittest.TestCase):
 class CancelMessageTest(TestCase):
     effect_class = SendtoSilhouette
 
-    def run_cancelled(self, too_late):
+    def run_cancelled(self, cancelled):
         effect = SendtoSilhouette()
         effect.options = mock.Mock(report_progress=True)
         effect.log = effect.tty = None
         with mock.patch.object(effect, "_effect",
-                               side_effect=CutCancelled(too_late)), \
+                               side_effect=cancelled), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             effect.effect()
         state = job.JobState()
@@ -328,12 +353,20 @@ class CancelMessageTest(TestCase):
         return state
 
     def test_says_so_when_cancel_came_too_late(self):
-        state = self.run_cancelled(True)
+        state = self.run_cancelled(CutCancelled(too_late=True))
         self.assertIn("too late", state.text())
         self.assertFalse(state.close_by_itself(0))
 
+    def test_stays_open_if_the_cutter_did_not_return_to_start(self):
+        cancelled = CutCancelled()
+        cancelled.return_error = OSError("cutter stalled")
+        state = self.run_cancelled(cancelled)
+        self.assertIn("start position", state.text())
+        self.assertIn("cutter stalled", state.text())
+        self.assertFalse(state.close_by_itself(0))
+
     def test_closes_after_a_cancel_in_time(self):
-        self.assertTrue(self.run_cancelled(False).close_by_itself(0))
+        self.assertTrue(self.run_cancelled(CutCancelled()).close_by_itself(0))
 
 
 @unittest.skipIf(sys.platform.startswith("win"), "background mode is POSIX only")
@@ -400,9 +433,28 @@ class SmallThingsTest(TestCase):
         stream = job.TolerantStream(broken)
         print("progress", file=stream, flush=True)
 
+    def test_cancel_while_connecting_leaves_the_cutter_unconfigured(self):
+        dev, _ = dry_cutter()
+        dev.setup = mock.Mock()
+        effect = SendtoSilhouette()
+        effect.cancel_requested = True
+        logfile = os.path.join(self.tempdir, "connect.log")
+        with mock.patch.object(sendto_silhouette.signal, "signal"), \
+                mock.patch("sendto_silhouette.SilhouetteCameo",
+                           return_value=dev), \
+                mock.patch.object(effect, "require_media_loaded"), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            effect.run(["--preview=false", "--report_progress=true",
+                        f"--logfile={logfile}",
+                        self.data_file("plus_with_duplicate.svg")])
+        effect.log.close()
+        dev.setup.assert_not_called()
+        self.assertIn(MARK + "cancelled", errors.getvalue())
+
     def test_aborted_preview_counts_as_cancelled(self):
         effect = SendtoSilhouette()
-        with mock.patch("silhouette.read_dump.show_plotcuts_in_process",
+        with mock.patch.object(sendto_silhouette.signal, "signal"), \
+                mock.patch("silhouette.read_dump.show_plotcuts_in_process",
                         return_value=1), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             logfile = os.path.join(self.tempdir, "preview.log")
